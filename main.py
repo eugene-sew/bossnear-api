@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import create_engine, Column, Integer, Float, Boolean, String, DateTime
+from sqlalchemy import create_engine, Column, Integer, Float, Boolean, String, DateTime, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from pydantic import BaseModel
 from datetime import datetime
@@ -17,35 +17,55 @@ Base = declarative_base()
 
 class BossStatusRow(Base):
     __tablename__ = "boss_status"
-    id            = Column(Integer, primary_key=True, default=1)
-    is_boss_near  = Column(Boolean, default=False)
-    latitude      = Column(Float, nullable=True)
-    longitude     = Column(Float, nullable=True)
-    location_name = Column(String, nullable=True)
+    id               = Column(Integer, primary_key=True, default=1)
+    is_boss_near     = Column(Boolean, default=False)
+    alert_level      = Column(Integer, default=0)  # 0=safe 1=zone 2=caution 3=danger
+    latitude         = Column(Float, nullable=True)
+    longitude        = Column(Float, nullable=True)
+    location_name    = Column(String, nullable=True)
     location_address = Column(String, nullable=True)
-    platform      = Column(String, default="ios")
-    last_updated  = Column(DateTime, default=datetime.utcnow)
+    platform         = Column(String, default="ios")
+    last_updated     = Column(DateTime, default=datetime.utcnow)
 
 
 class LocationEvent(Base):
     __tablename__ = "location_events"
-    id            = Column(Integer, primary_key=True, autoincrement=True)
-    is_boss_near  = Column(Boolean)
-    latitude      = Column(Float, nullable=True)
-    longitude     = Column(Float, nullable=True)
-    location_name = Column(String, nullable=True)
+    id               = Column(Integer, primary_key=True, autoincrement=True)
+    is_boss_near     = Column(Boolean)
+    alert_level      = Column(Integer, default=0)
+    latitude         = Column(Float, nullable=True)
+    longitude        = Column(Float, nullable=True)
+    location_name    = Column(String, nullable=True)
     location_address = Column(String, nullable=True)
-    platform      = Column(String, default="ios")
-    timestamp     = Column(DateTime, default=datetime.utcnow)
+    platform         = Column(String, default="ios")
+    timestamp        = Column(DateTime, default=datetime.utcnow)
 
 
 Base.metadata.create_all(bind=engine)
+
+
+def _migrate():
+    """SQLite doesn't auto-add columns — run this at startup to patch older DBs."""
+    migrations = [
+        "ALTER TABLE boss_status ADD COLUMN alert_level INTEGER DEFAULT 0",
+        "ALTER TABLE location_events ADD COLUMN alert_level INTEGER DEFAULT 0",
+    ]
+    with engine.connect() as conn:
+        for sql in migrations:
+            try:
+                conn.execute(text(sql))
+                conn.commit()
+            except Exception:
+                pass  # column already exists
+
+_migrate()
 
 
 # --- Schemas ---
 
 class LocationUpdateIn(BaseModel):
     is_boss_near: bool
+    alert_level: int = 0          # 0=safe 1=zone(600m) 2=caution(400m) 3=danger(300m)
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     location_name: Optional[str] = None
@@ -55,6 +75,7 @@ class LocationUpdateIn(BaseModel):
 
 class StatusOut(BaseModel):
     is_boss_near: bool
+    alert_level: int
     location_name: Optional[str]
     location_address: Optional[str]
     latitude: Optional[float]
@@ -111,6 +132,7 @@ def update_location(payload: LocationUpdateIn, db: Session = Depends(get_db)):
         db.add(status)
 
     status.is_boss_near     = payload.is_boss_near
+    status.alert_level      = payload.alert_level
     status.latitude         = payload.latitude
     status.longitude        = payload.longitude
     status.location_name    = payload.location_name
@@ -122,7 +144,7 @@ def update_location(payload: LocationUpdateIn, db: Session = Depends(get_db)):
     db.add(LocationEvent(**payload.model_dump()))
     db.commit()
 
-    return {"ok": True, "is_boss_near": payload.is_boss_near}
+    return {"ok": True, "is_boss_near": payload.is_boss_near, "alert_level": payload.alert_level}
 
 
 @app.get("/status", response_model=StatusOut, summary="All clients poll this")
